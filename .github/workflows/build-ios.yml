@@ -98,7 +98,9 @@ jobs:
 
       - name: CocoaPods
         working-directory: ios
-        run: bundle exec pod install
+        run: |
+          rm -f Podfile.lock
+          bundle exec pod install --repo-update
 
       - name: Compila (senza firma)
         run: |
