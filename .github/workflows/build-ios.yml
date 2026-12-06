@@ -35,7 +35,7 @@ jobs:
 
       - name: Dipendenze JavaScript
         run: |
-          sed -i '' 's/"\^/"~/g' package.json
+          npm pkg set "dependencies.react-native-screens=~4.11.1"
           npm install --legacy-peer-deps
 
       - name: Imposta OFFLINE_MODE
