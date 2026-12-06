@@ -1,0 +1,138 @@
+# Compila un .ipa NON firmato di LogPress, da installare poi con Sideloadly (Windows).
+# Da mettere nel tuo fork in: .github/workflows/build-ios.yml
+name: Build iOS (unsigned IPA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      offline_mode:
+        description: "Modalità demo offline (nessuna chiave API necessaria)"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Scarica il codice
+        uses: actions/checkout@v4
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Ruby (per CocoaPods)
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Mostra versione Xcode
+        run: xcodebuild -version
+
+      - name: Dipendenze JavaScript
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Imposta OFFLINE_MODE
+        run: |
+          VALUE="${{ inputs.offline_mode }}"
+          sed -i '' -E "s/export const OFFLINE_MODE = (true|false);/export const OFFLINE_MODE = ${VALUE};/" src/config/offline.ts
+          cat src/config/offline.ts | grep OFFLINE_MODE
+
+      - name: Crea .env (dai Secrets se presenti, altrimenti segnaposto)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ADAPTY_API_KEY: ${{ secrets.ADAPTY_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          cp .env.example .env
+          for k in OPENAI_API_KEY ADAPTY_API_KEY SUPABASE_URL SUPABASE_ANON_KEY; do
+            v="${!k}"
+            if [ -n "$v" ]; then
+              grep -v "^$k=" .env > .env.tmp && mv .env.tmp .env
+              printf '%s=%s\n' "$k" "$v" >> .env
+              echo "$k: preso dai Secrets"
+            else
+              echo "$k: segnaposto"
+            fi
+          done
+
+      - name: GoogleService-Info.plist (dal Secret oppure fittizio)
+        env:
+          GOOGLE_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_PLIST_B64" ]; then
+            echo "$GOOGLE_PLIST_B64" | base64 --decode > ios/GoogleService-Info.plist
+            echo "Plist reale preso dai Secrets"
+          else
+            # Valori fittizi ma con formato valido, così FirebaseApp.configure() non va in crash.
+            cat > ios/GoogleService-Info.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>API_KEY</key><string>AIzaSyA00000000000000000000000000000000</string>
+            <key>GCM_SENDER_ID</key><string>000000000000</string>
+            <key>PLIST_VERSION</key><string>1</string>
+            <key>BUNDLE_ID</key><string>com.logpress.app</string>
+            <key>PROJECT_ID</key><string>logpress-demo</string>
+            <key>STORAGE_BUCKET</key><string>logpress-demo.appspot.com</string>
+            <key>IS_ADS_ENABLED</key><false/>
+            <key>IS_ANALYTICS_ENABLED</key><false/>
+            <key>IS_APPINVITE_ENABLED</key><false/>
+            <key>IS_GCM_ENABLED</key><false/>
+            <key>IS_SIGNIN_ENABLED</key><false/>
+            <key>GOOGLE_APP_ID</key><string>1:000000000000:ios:0000000000000000</string>
+          </dict>
+          </plist>
+          EOF
+            plutil -lint ios/GoogleService-Info.plist
+            echo "Plist fittizio creato"
+          fi
+
+      - name: CocoaPods
+        working-directory: ios
+        run: bundle exec pod install
+
+      - name: Compila (senza firma)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/logpressai.xcworkspace \
+            -scheme logpressai \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | grep -E "error:|warning: .*fatal|BUILD (SUCCEEDED|FAILED)" || true
+          test -d ios/build/Build/Products/Release-iphoneos/logpressai.app
+
+      - name: Crea il file .ipa
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/logpressai.app Payload/
+          zip -qry logpressai-unsigned.ipa Payload
+          ls -lh logpressai-unsigned.ipa
+
+      - name: Carica il .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: logpressai-unsigned-ipa
+          path: logpressai-unsigned.ipa
+          retention-days: 14
+
+      - name: Carica il log in caso di errore
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
