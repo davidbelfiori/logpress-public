@@ -35,7 +35,8 @@ jobs:
 
       - name: Dipendenze JavaScript
         run: |
-         npm install --legacy-peer-deps
+          sed -i '' 's/"\^/"~/g' package.json
+          npm install --legacy-peer-deps
 
       - name: Imposta OFFLINE_MODE
         run: |
